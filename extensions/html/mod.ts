@@ -1,4 +1,5 @@
 import type { Transformer } from "@hooksmith/core";
+import { NAMED_CHARACTER_REFERENCES } from "./named_character_references.ts";
 
 /** Open Graph metadata extracted from an HTML document. */
 export interface OpenGraphMetadata {
@@ -46,7 +47,7 @@ function parseOpenGraphDocument(
     )?.toLowerCase();
     const content = attributes.get("content");
     if (!property || content === undefined) continue;
-    if (!values.has(property)) values.set(property, decodeHtml(content));
+    if (!values.has(property)) values.set(property, decodeHtml(content, true));
   }
 
   const title = values.get("og:title") ?? readTitle(document);
@@ -93,30 +94,103 @@ function parseAttributes(tag: string): Map<string, string> {
 function readTitle(html: string): string | undefined {
   const match = /<title\b(?:"[^"]*"|'[^']*'|[^'">])*>([\s\S]*?)<\/title>/iu
     .exec(html);
-  return match ? decodeHtml(match[1].trim()) : undefined;
+  return match ? decodeHtml(match[1].trim(), false) : undefined;
 }
 
-function decodeHtml(value: string): string {
+/**
+ * Decodes HTML character references in a single pass, following the WHATWG
+ * character reference state. Attribute values use the legacy rule that leaves
+ * a semicolon-less named reference untouched when followed by `=` or an
+ * alphanumeric character.
+ */
+function decodeHtml(value: string, inAttribute: boolean): string {
   return value.replace(
-    /&(amp|quot|#39|lt|gt);/gu,
-    (entity) => {
-      switch (entity) {
-        case "&amp;":
-          return "&";
-        case "&quot;":
-          return '"';
-        case "&#39;":
-          return "'";
-        case "&lt;":
-          return "<";
-        case "&gt;":
-          return ">";
-        default:
-          return entity;
-      }
+    /&(?:#[xX]([0-9a-fA-F]+);?|#([0-9]+);?|([a-zA-Z][a-zA-Z0-9]*;?))/gu,
+    (reference, hex, decimal, name, offset: number) => {
+      if (hex !== undefined) return decodeCodePoint(parseInt(hex, 16));
+      if (decimal !== undefined) return decodeCodePoint(parseInt(decimal, 10));
+      return decodeNamedReference(
+        name,
+        value[offset + reference.length],
+        inAttribute,
+      ) ?? reference;
     },
   );
 }
+
+function decodeNamedReference(
+  candidate: string,
+  next: string | undefined,
+  inAttribute: boolean,
+): string | undefined {
+  // The longest matching name wins; any trailing characters stay literal.
+  for (
+    let length = Math.min(candidate.length, MAX_REFERENCE_NAME_LENGTH);
+    length > 0;
+    length--
+  ) {
+    const name = candidate.slice(0, length);
+    const characters = NAMED_CHARACTER_REFERENCES.get(name);
+    if (characters === undefined) continue;
+
+    const rest = candidate.slice(length);
+    if (inAttribute && !name.endsWith(";")) {
+      const following = rest === "" ? next : rest[0];
+      if (following !== undefined && /[=a-zA-Z0-9]/u.test(following)) {
+        return undefined;
+      }
+    }
+    return characters + rest;
+  }
+  return undefined;
+}
+
+function decodeCodePoint(codePoint: number): string {
+  if (
+    codePoint === 0 || codePoint > 0x10ffff ||
+    (codePoint >= 0xd800 && codePoint <= 0xdfff)
+  ) {
+    return "�";
+  }
+  return String.fromCodePoint(
+    WINDOWS_1252_REPLACEMENTS.get(codePoint) ?? codePoint,
+  );
+}
+
+const MAX_REFERENCE_NAME_LENGTH = Math.max(
+  ...[...NAMED_CHARACTER_REFERENCES.keys()].map((name) => name.length),
+);
+
+/** C1 control code points that the HTML standard remaps to Windows-1252. */
+const WINDOWS_1252_REPLACEMENTS: ReadonlyMap<number, number> = new Map([
+  [0x80, 0x20ac],
+  [0x82, 0x201a],
+  [0x83, 0x0192],
+  [0x84, 0x201e],
+  [0x85, 0x2026],
+  [0x86, 0x2020],
+  [0x87, 0x2021],
+  [0x88, 0x02c6],
+  [0x89, 0x2030],
+  [0x8a, 0x0160],
+  [0x8b, 0x2039],
+  [0x8c, 0x0152],
+  [0x8e, 0x017d],
+  [0x91, 0x2018],
+  [0x92, 0x2019],
+  [0x93, 0x201c],
+  [0x94, 0x201d],
+  [0x95, 0x2022],
+  [0x96, 0x2013],
+  [0x97, 0x2014],
+  [0x98, 0x02dc],
+  [0x99, 0x2122],
+  [0x9a, 0x0161],
+  [0x9b, 0x203a],
+  [0x9c, 0x0153],
+  [0x9e, 0x017e],
+  [0x9f, 0x0178],
+]);
 
 function resolveUrl(
   value: string | undefined,

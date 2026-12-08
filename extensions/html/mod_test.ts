@@ -64,6 +64,49 @@ Deno.test("parseOpenGraph decodes HTML entities exactly once", async () => {
   assertEquals(result, { title: "&lt;tag&gt;" });
 });
 
+Deno.test("parseOpenGraph decodes numeric and named character references", async () => {
+  const html = `<!doctype html>
+<html>
+  <head>
+    <title>Tom &amp; Jerry&#8217;s Caf&eacute;</title>
+    <meta property="og:description" content="It&#8217;s &#x27;quoted&#x27; &apos;text&apos; &copy; 2026 &hellip;">
+    <meta property="og:site_name" content="AT&amp;amp;T">
+  </head>
+</html>`;
+  const result = await parseOpenGraph().transform(html, transformContext);
+  assertEquals(result, {
+    title: "Tom & Jerry’s Café",
+    description: "It’s 'quoted' 'text' © 2026 …",
+    siteName: "AT&amp;T",
+  });
+});
+
+Deno.test("parseOpenGraph sanitizes invalid and remapped numeric references", async () => {
+  const html =
+    '<meta property="og:title" content="&#0;&#xD800;&#x110000;&#99999999999;&#128;&#x92;&#x1F600;&#65">';
+  const result = await parseOpenGraph().transform(html, transformContext);
+  assertEquals(result, {
+    title: "����€’\u{1F600}A",
+  });
+});
+
+Deno.test("parseOpenGraph leaves unknown and incomplete references untouched", async () => {
+  const html =
+    '<meta property="og:title" content="&unknown; &#; &#x; & alone &">';
+  const result = await parseOpenGraph().transform(html, transformContext);
+  assertEquals(result, { title: "&unknown; &#; &#x; & alone &" });
+});
+
+Deno.test("parseOpenGraph applies legacy reference rules to attribute values", async () => {
+  const html = `<title>&copy2026 &notit; &ampx</title>
+    <meta property="og:url" content="https://example.com/?a=1&copy=2&amp=3&not;x&notit;">`;
+  const result = await parseOpenGraph().transform(html, transformContext);
+  assertEquals(result, {
+    title: "©2026 ¬it; &x",
+    url: "https://example.com/?a=1&copy=2&amp=3¬x&notit;",
+  });
+});
+
 Deno.test("parseOpenGraph ignores commented-out metadata", async () => {
   const html = `<!-- <meta property="og:title" content="Commented"> -->
     <meta property="og:title" content="Real">`;
